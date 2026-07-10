@@ -24,6 +24,9 @@ Tested on an **ASUS Zenbook S16 (UM5606)**, touchpad `ASUF1209:00 2808:0219`, Ar
 Other ASUS models with edge sliders should work too after a quick recalibration — see
 [Adapting to another model](#adapting-to-another-model).
 
+📖 **Illustrated writeup** (the reverse-engineering story, with a diagram of the pad's coordinate
+space): https://claude.ai/code/artifact/4e71f98a-6963-4526-8b55-644a3bf1a07e
+
 ---
 
 ## How it works
@@ -164,6 +167,19 @@ sudo systemctl daemon-reload
 - Emitted keys need a handler; without a WM/DE binding they do nothing.
 - If a proper `hid-asus` kernel quirk ever lands for your pad, prefer it — a kernel driver beats
   a userspace daemon.
+
+## Disclaimer
+
+This pokes at raw input devices and runs a small root daemon. It works great on my machine — but
+you run it **entirely at your own risk**. Neither the author nor Claude is responsible for any
+screw-ups: a misbehaving touchpad, a wedged input device, a bad config, or anything else it might
+do on your particular setup. If something breaks, the worst case is `sudo systemctl disable --now
+asus-edge` and you're back to a plain touchpad. See the MIT no-warranty clause in [LICENSE](LICENSE).
+
+## Credits
+
+Reverse-engineered and built with **[Claude](https://claude.ai/code)** (Anthropic's Claude Code) —
+from sniffing the raw event stream, to mapping the zones, to writing the daemon and this repo.
 
 ## License
 
