@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+ASUS touchpad edge-zone daemon (Zenbook S16 UM5606 / ASUF1209 touchpad).
+
+Turns the painted edge gestures into key events via a uinput virtual keyboard:
+  left  edge  up/down    -> VOLUMEUP / VOLUMEDOWN
+  right edge  up/down    -> BRIGHTNESSUP / BRIGHTNESSDOWN
+  top   edge  right/left -> NEXTSONG / PREVIOUSSONG
+  top-right corner pull  -> PROG1 (bind to anything)
+
+Only touches that START in an edge zone are grabbed; everything else passes
+through to libinput, so normal touchpad use is unaffected.
+
+  sudo asus-edge --dry   # classify + print only (no grab, no keys)
+  sudo asus-edge         # live
+"""
+import os, sys, struct, fcntl, time, glob
+
+DRY = "--dry" in sys.argv
+
+TOUCHPAD_NAME = "Touchpad"          # substring match on the ASUF1209 touchpad
+FMT = "llHHi"; SZ = struct.calcsize(FMT)
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+SYN_REPORT = 0
+BTN_TOUCH = 330
+MT_X, MT_Y = 53, 54
+
+# --- pad geometry (measured on this unit) ---
+XMAX, YMAX = 4762, 3099
+EDGE_X = 300          # distance from a vertical edge that counts as "on it"
+EDGE_Y = 300          # distance from the top edge
+STEP   = 100          # continuous: one key per this much travel (vol/bright)
+TRIG   = 250          # discrete: fire once after this much travel (media/corner)
+
+K_VOLUP, K_VOLDN = 115, 114
+K_BRUP,  K_BRDN  = 225, 224
+K_NEXT,  K_PREV  = 163, 165
+K_PROG1          = 148
+ALL_KEYS = [K_VOLUP, K_VOLDN, K_BRUP, K_BRDN, K_NEXT, K_PREV, K_PROG1]
+KNAME = {K_VOLUP:"VOLUMEUP", K_VOLDN:"VOLUMEDOWN", K_BRUP:"BRIGHTNESSUP",
+         K_BRDN:"BRIGHTNESSDOWN", K_NEXT:"NEXTSONG", K_PREV:"PREVIOUSSONG",
+         K_PROG1:"PROG1"}
+
+EVIOCGRAB = 0x40044590
+def EVIOCGNAME(length): return (2 << 30) | (length << 16) | (ord('E') << 8) | 0x06
+
+def find_touchpad():
+    """Return the event path whose device name contains TOUCHPAD_NAME."""
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            buf = bytearray(256)
+            fcntl.ioctl(fd, EVIOCGNAME(256), buf)
+            name = buf.split(b"\x00", 1)[0].decode(errors="replace")
+        except OSError:
+            name = ""
+        finally:
+            os.close(fd)
+        if TOUCHPAD_NAME in name and "ASUF" in name:
+            return path, name
+    return None, None
+
+def wait_for_touchpad():
+    for _ in range(60):                 # up to ~30s at boot
+        path, name = find_touchpad()
+        if path:
+            return path, name
+        time.sleep(0.5)
+    sys.exit("touchpad not found (no ASUF*Touchpad in /dev/input)")
+
+class UInput:
+    UI_SET_EVBIT  = 0x40045564
+    UI_SET_KEYBIT = 0x40045565
+    UI_DEV_CREATE = 0x5501
+    UI_DEV_DESTROY= 0x5502
+    def __init__(self, name, keys):
+        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.fd, self.UI_SET_EVBIT, EV_KEY)
+        fcntl.ioctl(self.fd, self.UI_SET_EVBIT, EV_SYN)
+        for k in keys:
+            fcntl.ioctl(self.fd, self.UI_SET_KEYBIT, k)
+        dev = struct.pack("80sHHHHi" + "i"*256,
+                          name.encode(), 0x03, 0x1209, 0x0219, 1, 0, *([0]*256))
+        os.write(self.fd, dev)
+        fcntl.ioctl(self.fd, self.UI_DEV_CREATE)
+        time.sleep(0.3)
+    def tap(self, code):
+        for t, c, v in ((EV_KEY, code, 1), (EV_SYN, SYN_REPORT, 0),
+                        (EV_KEY, code, 0), (EV_SYN, SYN_REPORT, 0)):
+            os.write(self.fd, struct.pack(FMT, 0, 0, t, c, v))
+    def close(self):
+        try: fcntl.ioctl(self.fd, self.UI_DEV_DESTROY)
+        except Exception: pass
+        os.close(self.fd)
+
+def zone_of(x, y):
+    right = x > XMAX - EDGE_X
+    left  = x < EDGE_X
+    top   = y < EDGE_Y
+    if right and top: return "corner"
+    if left:  return "left"
+    if right: return "right"
+    if top:   return "top"
+    return None
+
+def main():
+    path, name = wait_for_touchpad()
+    fd = os.open(path, os.O_RDONLY)
+    ui = None if DRY else UInput("asus-edge-zones", ALL_KEYS)
+    def emit(code):
+        print(f"  -> emit {KNAME[code]}", flush=True)
+        if ui: ui.tap(code)
+    print(f"asus-edge on {path} ({name}){' [DRY]' if DRY else ''}", flush=True)
+
+    cx = cy = 0; touching = False; zone = None; grabbed = False
+    fx = fy = 0; step_ref = 0; fired = False
+    try:
+        while True:
+            _, _, t, c, v = struct.unpack(FMT, os.read(fd, SZ))
+            if t == EV_ABS:
+                if c == MT_X: cx = v
+                elif c == MT_Y: cy = v
+            elif t == EV_KEY and c == BTN_TOUCH:
+                if v == 1:
+                    touching = True; fx, fy = cx, cy; zone = zone_of(fx, fy)
+                    step_ref = cy if zone in ("left", "right") else cx
+                    fired = False
+                    if zone and not DRY:
+                        fcntl.ioctl(fd, EVIOCGRAB, 1); grabbed = True
+                    if zone: print(f"touch @ ({fx},{fy}) -> {zone}", flush=True)
+                elif v == 0:
+                    if grabbed:
+                        fcntl.ioctl(fd, EVIOCGRAB, 0); grabbed = False
+                    touching = False; zone = None
+            if not touching or zone is None:
+                continue
+            if zone in ("left", "right"):
+                while step_ref - cy >= STEP:
+                    emit(K_VOLUP if zone == "left" else K_BRUP); step_ref -= STEP
+                while cy - step_ref >= STEP:
+                    emit(K_VOLDN if zone == "left" else K_BRDN); step_ref += STEP
+            elif zone == "top":
+                if not fired and abs(cx - fx) >= TRIG:
+                    emit(K_NEXT if cx > fx else K_PREV); fired = True
+            elif zone == "corner":
+                if not fired and (abs(cx - fx) + abs(cy - fy)) >= TRIG:
+                    emit(K_PROG1); fired = True
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if grabbed:
+            try: fcntl.ioctl(fd, EVIOCGRAB, 0)
+            except Exception: pass
+        if ui: ui.close()
+
+if __name__ == "__main__":
+    main()

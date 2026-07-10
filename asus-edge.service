@@ -1,0 +1,12 @@
+[Unit]
+Description=ASUS touchpad edge-zone gestures (volume/brightness/media)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/asus-edge
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
