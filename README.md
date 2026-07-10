@@ -24,9 +24,6 @@ Tested on an **ASUS Zenbook S16 (UM5606)**, touchpad `ASUF1209:00 2808:0219`, Ar
 Other ASUS models with edge sliders should work too after a quick recalibration — see
 [Adapting to another model](#adapting-to-another-model).
 
-📖 **Illustrated writeup** (the reverse-engineering story, with a diagram of the pad's coordinate
-space): https://claude.ai/code/artifact/4e71f98a-6963-4526-8b55-644a3bf1a07e
-
 ---
 
 ## How it works
